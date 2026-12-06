@@ -16,6 +16,12 @@ object TemplateStore {
         File(dir(ctx), name).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return name
     }
+    fun delete(ctx: Context, name: String) { File(dir(ctx), name).delete() }
+    fun copy(ctx: Context, name: String): String {
+        val n = "tpl_${System.nanoTime()}.png"
+        runCatching { File(dir(ctx), name).copyTo(File(dir(ctx), n)) }
+        return n
+    }
     fun load(ctx: Context, name: String): Bitmap? =
         if (name.isBlank()) null else BitmapFactory.decodeFile(File(dir(ctx), name).path)
 }

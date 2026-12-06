@@ -1,39 +1,22 @@
-# TaskPilot AI
+# TaskPilot
 
-Smart Android auto-task performer: record gestures, replay them in loops, schedule by date/time,
-generate macros from plain English (Claude API), and a self-learning loop that tunes step timing.
+Android auto-task performer: record gestures, replay them in loops, find & click images, type text,
+schedule by date/time, and let on-device learning tune step timing. No cloud, no third-party AI, no internet permission.
 
-## Image click automation (Android 11+)
-1. Open the recorder panel, press **●**, then **📷** on the screen that shows the target image.
-2. Drag a box around the image → **Use image**. The step is added (and performed once so recording continues).
-3. In **Macros → ✏️ Edit steps** open the image step to set **text to type after clicking**, match strictness,
-   search timeout and *stop macro if not found*. You can also add *Type text* steps.
-Matching is on-device (grayscale template search, no OpenCV). Screenshots use the accessibility API.
+## How it works
+1. **Record** (home screen) → a floating window opens. Press ● , do your task once, press **Save**.
+2. The saved macro opens in the **floating player**: pick the repeat count (− / + / quick chips / ∞) and press **Run**.
+   The window shrinks to a bubble while running so it never blocks taps; tap the bubble to see progress or Stop.
+3. **Previous macros**: tap ▶ on a macro card (or **Floating list**) to open it in the floating player.
+   **Delete** is the trash icon on every card, and also inside the floating player/list.
+4. **Image step**: while recording press **Image step**, drag a box around the picture (Android 11+).
+   Edit steps → set text to type after the click, match strictness, timeout, stop-on-fail.
+5. **Schedule** tab: run once / daily / weekly. **Insights** tab: on-device routine & reliability suggestions.
+
+## Setup on the phone
+- Settings → Accessibility → enable TaskPilot. (Sideloaded app? App info → ⋮ → **Allow restricted settings** first.)
+- Allow **Display over other apps**. For exact schedules allow **Alarms & reminders**, exempt from battery optimisation.
 
 ## Get an APK
-This sandbox could not reach Google/Gradle servers, so the APK is built on GitHub:
-1. `./push_to_github.sh MyRepo private`  (or the manual git commands it prints)
-2. GitHub → **Actions → Build APK → TaskPilotAI-apk** artifact (a debug-signed, installable APK).
-3. Tag `v1.0.0` (`git tag v1.0.0 && git push origin v1.0.0`) to get it on the **Releases** page.
-Or locally: `./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`.
-
-## Build
-1. Open this folder in Android Studio (Koala+). It will create the Gradle wrapper and sync.
-2. Run on a device/emulator (API 26+).
-
-## First-run setup (in-app prompts guide you)
-- Enable **TaskPilot AI** in Settings → Accessibility (performs the taps/swipes).
-- Allow **Display over other apps** (floating recorder).
-- For exact scheduled runs: allow **Alarms & reminders**; exclude the app from battery optimization.
-- AI Studio: paste your Anthropic API key (stored on-device only).
-
-## Architecture
-- `service/AutoAccessibilityService` — dispatches tap / long-press / swipe / text-click / back / home / open-app.
-- `service/FloatingPanelService` — overlay recorder (● ■ ▶), captures touches then replays them through.
-- `engine/MacroEngine` — loops, progress, run logging. `engine/Learner` — offline delay tuning.
-- `engine/Scheduling` — AlarmManager exact alarms, reboot restore, once/daily/weekly.
-- `engine/Ai` — natural-language → macro JSON. `ui/*` — Compose Material 3 dark UI.
-
-## Notes
-- Scheduled runs need the phone powered on; a secure lock screen (PIN/pattern) blocks gestures.
-- Some apps (banking, DRM) block accessibility gestures by design.
+`./push_to_github.sh MyRepo private` → GitHub **Actions → Build APK → TaskPilotAI-apk** artifact.
+Tag `v1.0.0` for a Releases download. Locally: `./gradlew assembleDebug`.

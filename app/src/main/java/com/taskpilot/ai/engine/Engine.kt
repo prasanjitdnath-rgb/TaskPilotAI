@@ -91,7 +91,7 @@ fun buildInsights(macros: List<MacroEntity>, logs: List<RunLog>): List<Insight> 
         val rate = ml.count { it.success } * 100 / ml.size
         if (ml.size >= 3 && rate < 70)
             out += Insight("${m.name} is unreliable",
-                "Only $rate% of runs succeeded. Delays are being increased automatically. Try replacing coordinate taps with 'Tap text' steps via AI Studio.",
+                "Only $rate% of runs succeeded. Delays are being increased automatically. Try replacing coordinate taps with image or text steps in Edit steps.",
                 m.id, null)
         val byHour = ml.groupingBy {
             Calendar.getInstance().apply { timeInMillis = it.startedAt }.get(Calendar.HOUR_OF_DAY)

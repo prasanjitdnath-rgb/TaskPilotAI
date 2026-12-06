@@ -78,6 +78,7 @@ interface AppDao {
     @Query("DELETE FROM schedules WHERE id=:id") suspend fun deleteSchedule(id: Long)
 
     @Insert suspend fun insertLog(l: RunLog)
+    @Query("DELETE FROM run_logs WHERE macroId=:id") suspend fun deleteLogsOf(id: Long)
     @Query("SELECT * FROM run_logs ORDER BY startedAt DESC LIMIT 500") fun logs(): Flow<List<RunLog>>
     @Query("SELECT * FROM run_logs WHERE macroId=:id ORDER BY startedAt DESC LIMIT :n")
     suspend fun recentLogs(id: Long, n: Int): List<RunLog>
