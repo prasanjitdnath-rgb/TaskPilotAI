@@ -19,11 +19,17 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.taskpilot.ai.R
 import com.taskpilot.ai.data.*
+import com.taskpilot.ai.engine.ImageMatcher
 import com.taskpilot.ai.engine.MacroEngine
+import com.taskpilot.ai.engine.PickBus
+import com.taskpilot.ai.engine.PickResult
+import com.taskpilot.ai.ui.MainActivity
 import com.taskpilot.ai.engine.MacroOps
 import com.taskpilot.ai.engine.TemplateStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import java.text.SimpleDateFormat
 import java.util.*
@@ -41,7 +47,8 @@ class FloatingPanelService : Service() {
 
     companion object {
         const val EXTRA_MACRO_ID = "macroId"
-        const val EXTRA_MODE = "mode"                       // "record" | "list"
+        const val EXTRA_MODE = "mode"                       // "record" | "list" | "capture"
+        const val EXTRA_PICK = "pick"                       // 1 = point, 2 = swipe end
         const val ACTION_STOP_MACRO = "com.taskpilot.ai.STOP_MACRO"
         private val CARD = 0xF2101A2D.toInt()
         private val LINE = 0xFF2B3D63.toInt()
@@ -53,7 +60,7 @@ class FloatingPanelService : Service() {
         private val VIOLET = 0xFF7C3AED.toInt()
     }
 
-    private enum class Mode { RECORD, PLAYER, LIST }
+    private enum class Mode { RECORD, PLAYER, LIST, CAPTURE }
 
     private lateinit var wm: WindowManager
     private lateinit var dao: AppDao
@@ -81,6 +88,12 @@ class FloatingPanelService : Service() {
     private val recorded = mutableListOf<MacroAction>()
     private var lastEnd = 0L
     private var recording = false
+    private var pickRoot: View? = null
+    private val replayLock = Mutex()
+    private var replayUntil = 0L
+    private var replayX = 0f
+    private var replayY = 0f
+    private var lastAnchorAt = 0L
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -114,6 +127,8 @@ class FloatingPanelService : Service() {
         when {
             intent?.action == ACTION_STOP_MACRO -> MacroEngine.stop()
             intent?.hasExtra(EXTRA_MACRO_ID) == true -> openPlayer(intent.getLongExtra(EXTRA_MACRO_ID, -1))
+            (intent?.getIntExtra(EXTRA_PICK, 0) ?: 0) > 0 -> startPicker(intent!!.getIntExtra(EXTRA_PICK, 1))
+            intent?.getStringExtra(EXTRA_MODE) == "capture" -> { mode = Mode.CAPTURE; setMinimized(false); render() }
             intent?.getStringExtra(EXTRA_MODE) == "list" -> openList()
             intent?.getStringExtra(EXTRA_MODE) == "record" -> { mode = Mode.RECORD; setMinimized(false); render() }
         }
@@ -122,7 +137,7 @@ class FloatingPanelService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        listOf<View?>(capture, cropRoot, win, bubble).forEach { hide(it) }
+        listOf<View?>(capture, cropRoot, pickRoot, win, bubble).forEach { hide(it) }
         super.onDestroy()
     }
 
@@ -258,6 +273,7 @@ class FloatingPanelService : Service() {
     }
 
     private fun setMinimized(m: Boolean) {
+        if (m == minimized && ((m && bubble in shown) || (!m && win in shown))) { if (!m) render(); return }
         minimized = m
         if (m) { bubbleLp.x = winLp.x; bubbleLp.y = winLp.y; hide(win); show(bubble, bubbleLp); refreshBubble() }
         else { winLp.x = bubbleLp.x; winLp.y = bubbleLp.y; hide(bubble); show(win, winLp); render() }
@@ -266,7 +282,7 @@ class FloatingPanelService : Service() {
     // ───────────────────────── rendering ─────────────────────────
     private fun render() {
         body.removeAllViews()
-        when (mode) { Mode.RECORD -> renderRecord(); Mode.PLAYER -> renderPlayer(); Mode.LIST -> renderList() }
+        when (mode) { Mode.RECORD -> renderRecord(); Mode.PLAYER -> renderPlayer(); Mode.LIST -> renderList(); Mode.CAPTURE -> renderCapture() }
     }
 
     private fun renderRecord() {
@@ -408,37 +424,69 @@ class FloatingPanelService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT)
         val v = object : View(this) {
-            var dx = 0f; var dy = 0f; var t0 = 0L
+            var dx = 0f; var dy = 0f; var t0 = 0L; var pkg = ""; var dup = false
+            var shot: Deferred<Bitmap?>? = null
             override fun onTouchEvent(e: MotionEvent): Boolean {
                 when (e.action) {
-                    MotionEvent.ACTION_DOWN -> { dx = e.rawX; dy = e.rawY; t0 = System.currentTimeMillis() }
-                    MotionEvent.ACTION_UP -> {
-                        val t1 = System.currentTimeMillis(); val held = t1 - t0
-                        val moved = hypot(e.rawX - dx, e.rawY - dy) > dp(16)
-                        val wait = if (lastEnd == 0L) 500 else (t0 - lastEnd).coerceAtLeast(50)
-                        val a = when {
-                            moved -> MacroAction(ActionType.SWIPE, dx, dy, e.rawX, e.rawY, held.coerceIn(120, 1500), wait)
-                            held > 500 -> MacroAction(ActionType.LONG_PRESS, dx, dy, durationMs = held, delayMs = wait)
-                            else -> MacroAction(ActionType.TAP, dx, dy, durationMs = 60, delayMs = wait)
+                    MotionEvent.ACTION_DOWN -> {
+                        dx = e.rawX; dy = e.rawY; t0 = System.currentTimeMillis()
+                        // a touch that lands on this layer right after we replayed a tap is our own injected tap → not a new action
+                        dup = t0 < replayUntil && hypot(dx - replayX, dy - replayY) < dp(14)
+                        pkg = AutoAccessibilityService.instance?.currentPackage() ?: ""
+                        shot = null
+                        if (!dup && Build.VERSION.SDK_INT >= 30 && t0 - lastAnchorAt > 1300) {
+                            lastAnchorAt = t0
+                            shot = scope.async { AutoAccessibilityService.instance?.screenshot() }
                         }
-                        recorded += a; lastEnd = t1
-                        if (!minimized) render()
-                        replayThrough(this, a, p)
                     }
-                }; return true
+                    MotionEvent.ACTION_UP -> onCaptured(this, p, dup, pkg, dx, dy, e.rawX, e.rawY, t0, shot)
+                }
+                return true
             }
-        }.apply { setBackgroundColor(0x142563EB) }
+        }.apply { setBackgroundColor(0x0D2563EB) }
         capture = v; show(v, p)
         if (minimized) front(bubble, bubbleLp) else front(win, winLp)   // keep controls above the capture layer
         refreshBubble(); render()
     }
 
-    /** Let the real gesture reach the app underneath so recording doesn't break the workflow. */
-    private fun replayThrough(v: View, a: MacroAction, p: WindowManager.LayoutParams) = scope.launch {
+    private fun onCaptured(v: View, p: WindowManager.LayoutParams, dup: Boolean, pkg: String,
+                           x0: Float, y0: Float, x1: Float, y1: Float, t0: Long, shot: Deferred<Bitmap?>?) {
+        val t1 = System.currentTimeMillis(); val held = t1 - t0
+        val moved = hypot(x1 - x0, y1 - y0) > dp(16)
+        val wait = if (lastEnd == 0L) 500 else (t0 - lastEnd).coerceAtLeast(50)
+        val a = when {
+            moved -> MacroAction(ActionType.SWIPE, x0, y0, x1, y1, held.coerceIn(120, 1500), wait)
+            held > 500 -> MacroAction(ActionType.LONG_PRESS, x0, y0, durationMs = held, delayMs = wait)
+            else -> MacroAction(ActionType.TAP, x0, y0, durationMs = 60, delayMs = wait)
+        }.copy(pkg = pkg)
+        var idx = -1
+        if (!dup) { recorded += a; idx = recorded.lastIndex; lastEnd = t1; if (!minimized) render() }
+        scope.launch {
+            // keep a picture of the area around the tap (taken BEFORE the tap reaches the app) for verification at playback
+            val bmp = if (shot != null) withTimeoutOrNull(350) { shot.await() } else null
+            if (bmp != null) {
+                val size = 96
+                if (idx in recorded.indices && recording && bmp.width >= size && bmp.height >= size) {
+                    val l = (x0.toInt() - size / 2).coerceIn(0, bmp.width - size)
+                    val tp = (y0.toInt() - size / 2).coerceIn(0, bmp.height - size)
+                    val patch = Bitmap.createBitmap(bmp, l, tp, size, size)
+                    if (ImageMatcher.contrast(patch) > 12f)
+                        recorded[idx] = recorded[idx].copy(anchor = TemplateStore.save(this@FloatingPanelService, patch))
+                }
+                bmp.recycle()
+            }
+            replay(v, p, a)
+        }
+    }
+
+    /** Lets the real gesture reach the app underneath so recording doesn't break the workflow. */
+    private suspend fun replay(v: View, p: WindowManager.LayoutParams, a: MacroAction) = replayLock.withLock {
+        replayX = a.x; replayY = a.y; replayUntil = System.currentTimeMillis() + 450
         p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         if (v in shown) wm.updateViewLayout(v, p)
-        AutoAccessibilityService.instance?.perform(a.copy(delayMs = 0))
-        delay(120)
+        delay(110)     // give the window manager time to apply the flag, otherwise our own tap hits the capture layer
+        AutoAccessibilityService.instance?.perform(a.copy(delayMs = 0, verify = false))
+        delay(60)
         if (capture === v && v in shown) {
             p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             wm.updateViewLayout(v, p)
@@ -459,11 +507,25 @@ class FloatingPanelService : Service() {
         }
     }
 
-    // ───────────────────────── image step ─────────────────────────
+    // ───────────────────────── image step / capture ─────────────────────────
+    private fun renderCapture() {
+        titleTv.text = "Capture image"; subTv.text = "For the step editor"
+        body.addView(tv("Open the screen that shows the picture to look for, then press Capture and draw a box around it.", 12f, MUTED))
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(14), 0, 0) }
+        row.addView(pill("Cancel", null, SLATE) { returnToApp(); mode = Mode.LIST; setMinimized(true) })
+        row.addView(space(10))
+        row.addView(pill("Capture", R.drawable.ic_image, VIOLET) { takeShotAndCrop(true) }, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(row)
+    }
+
     private fun addImageStep() {
         if (!recording) { toast("Press Record first, then Image step"); return }
+        takeShotAndCrop(false)
+    }
+
+    private fun takeShotAndCrop(forEditor: Boolean) {
         if (Build.VERSION.SDK_INT < 30) { toast("Image detection needs Android 11+"); return }
-        val svc = AutoAccessibilityService.instance ?: return
+        val svc = AutoAccessibilityService.instance ?: run { toast("Enable the accessibility service first"); return }
         scope.launch {
             val a = active(); val c = capture
             a.visibility = View.INVISIBLE; c?.visibility = View.INVISIBLE
@@ -471,11 +533,11 @@ class FloatingPanelService : Service() {
             val shot = svc.screenshot()
             a.visibility = View.VISIBLE; c?.visibility = View.VISIBLE
             if (shot == null) { toast("Screenshot failed — try again in a second"); return@launch }
-            showCrop(shot, svc)
+            showCrop(shot, svc, forEditor)
         }
     }
 
-    private fun showCrop(shot: Bitmap, svc: AutoAccessibilityService) {
+    private fun showCrop(shot: Bitmap, svc: AutoAccessibilityService, forEditor: Boolean) {
         val crop = CropView(this, shot)
         val hint = tv("Drag a box around the image to find", 15f, Color.WHITE).apply {
             setPadding(dp(16), dp(48), dp(16), dp(8)); gravity = Gravity.CENTER_HORIZONTAL }
@@ -485,14 +547,18 @@ class FloatingPanelService : Service() {
             addView(space(16))
             addView(pill("Use image", R.drawable.ic_image, ACCENT) {
                 val r = crop.selection()
-                if (r == null) toast("Select a larger area")
-                else {
-                    val part = Bitmap.createBitmap(shot, r.left, r.top, r.width(), r.height())
-                    val a = MacroAction(ActionType.IMAGE_CLICK, r.exactCenterX(), r.exactCenterY(),
-                        delayMs = 500, template = TemplateStore.save(this@FloatingPanelService, part))
-                    recorded += a; lastEnd = System.currentTimeMillis()
-                    closeCrop(); render()
-                    scope.launch { svc.perform(a.copy(delayMs = 0, timeoutMs = 2500)) }
+                if (r == null) { toast("Select a larger area"); return@pill }
+                val part = Bitmap.createBitmap(shot, r.left, r.top, r.width(), r.height())
+                if (ImageMatcher.contrast(part) < 12f) { toast("That area is too plain to match reliably — include more detail"); return@pill }
+                val name = TemplateStore.save(this@FloatingPanelService, part)
+                closeCrop()
+                if (forEditor) {
+                    PickBus.result.value = PickResult.Image(name)
+                    returnToApp(); mode = Mode.LIST; setMinimized(true)
+                } else {
+                    val a = MacroAction(ActionType.IMAGE_CLICK, r.exactCenterX(), r.exactCenterY(), delayMs = 500, template = name)
+                    recorded += a; lastEnd = System.currentTimeMillis(); render()
+                    scope.launch { svc.perform(a.copy(delayMs = 0, timeoutMs = 2500, verify = false)) }
                     toast("Image step added")
                 }
             })
@@ -502,12 +568,48 @@ class FloatingPanelService : Service() {
             addView(hint, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
-        val p = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT)
-        p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        val p = fullScreenLp()
         cropRoot = root; show(root, p)
     }
 
     private fun closeCrop() { hide(cropRoot); cropRoot = null }
+
+    private fun fullScreenLp() = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT).apply {
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+
+    // ───────────────────────── on-screen coordinate picker ─────────────────────────
+    private fun startPicker(field: Int) {
+        hide(win); hide(bubble); minimized = true
+        val pv = PickView(this)
+        val hint = tv(if (field == 2) "Drag to the END point of the swipe" else "Drag to the exact spot, then press Use point",
+            15f, Color.WHITE).apply { setPadding(dp(16), dp(48), dp(16), dp(8)); gravity = Gravity.CENTER_HORIZONTAL }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(56))
+            addView(pill("Cancel", null, SLATE) { closePick(); returnToApp() })
+            addView(space(16))
+            addView(pill("Use point", R.drawable.ic_add, ACCENT) {
+                if (pv.rx < 0) toast("Touch the screen to choose a point")
+                else { PickBus.result.value = PickResult.Point(field, pv.rx, pv.ry); closePick(); returnToApp() }
+            })
+        }
+        val root = FrameLayout(this).apply {
+            addView(pv, FrameLayout.LayoutParams(-1, -1))
+            addView(hint, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+            addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        }
+        pickRoot = root; show(root, fullScreenLp())
+    }
+
+    private fun closePick() {
+        hide(pickRoot); pickRoot = null
+        minimized = true; show(bubble, bubbleLp); refreshBubble()
+    }
+
+    /** Brings the app (step editor) back to the front. Allowed because an overlay window is visible. */
+    private fun returnToApp() {
+        startActivity(Intent(this, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
 }

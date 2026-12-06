@@ -41,6 +41,6 @@ class CropView(ctx: Context, private val bmp: Bitmap) : View(ctx) {
         val k = bmp.width / width.toFloat(); val r = rect()
         val out = Rect((r.left * k).toInt().coerceIn(0, bmp.width - 1), (r.top * k).toInt().coerceIn(0, bmp.height - 1),
             (r.right * k).toInt().coerceIn(1, bmp.width), (r.bottom * k).toInt().coerceIn(1, bmp.height))
-        return if (out.width() < 12 || out.height() < 12) null else out
+        return if (out.width() < 24 || out.height() < 24) null else out
     }
 }

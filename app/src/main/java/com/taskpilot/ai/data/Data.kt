@@ -20,9 +20,12 @@ data class MacroAction(
     val delayMs: Long = 400,
     val text: String = "",         // CLICK_TEXT: label · OPEN_APP: package · TYPE_TEXT / IMAGE_CLICK: text to enter
     val template: String = "",     // IMAGE_CLICK: saved template file name
-    val threshold: Float = 0.90f,  // IMAGE_CLICK: required similarity (0.6–1.0)
-    val timeoutMs: Long = 5000,    // IMAGE_CLICK / CLICK_TEXT: how long to keep searching
-    val stopOnFail: Boolean = false // abort the macro if this step fails
+    val threshold: Float = 0.75f,  // IMAGE_CLICK match % · also the "screen looks the same" check for taps with an anchor
+    val timeoutMs: Long = 5000,    // how long to keep searching / waiting for the verification to pass
+    val stopOnFail: Boolean = false, // abort the macro if this step fails
+    val verify: Boolean = true,    // smart verification (right app on screen, target looks right, text read-back)
+    val anchor: String = "",       // small screenshot of the area around a tap, captured while recording
+    val pkg: String = ""           // app that was on screen when the step was recorded
 )
 
 val AppJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; isLenient = true }

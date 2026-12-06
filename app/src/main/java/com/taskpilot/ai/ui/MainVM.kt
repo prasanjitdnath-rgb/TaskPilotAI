@@ -21,9 +21,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     private fun toast(s: String) = Toast.makeText(getApplication(), s, Toast.LENGTH_SHORT).show()
 
     fun stop() = MacroEngine.stop()
-    fun saveActions(m: MacroEntity, acts: List<MacroAction>) = viewModelScope.launch {
-        dao.update(m.copy(actionsJson = AppJson.encodeToString(acts)))
+    fun saveMacro(m: MacroEntity, name: String, acts: List<MacroAction>) = viewModelScope.launch {
+        dao.update(m.copy(name = name.ifBlank { m.name }, actionsJson = AppJson.encodeToString(acts)))
     }
+    fun rename(m: MacroEntity, name: String) = viewModelScope.launch { dao.update(m.copy(name = name.ifBlank { m.name })) }
     fun toggleAdaptive(m: MacroEntity) = viewModelScope.launch { dao.update(m.copy(adaptive = !m.adaptive)) }
     fun duplicate(m: MacroEntity) = viewModelScope.launch { MacroOps.duplicate(getApplication(), m) }
     fun delete(m: MacroEntity) = viewModelScope.launch { MacroOps.delete(getApplication(), m) }

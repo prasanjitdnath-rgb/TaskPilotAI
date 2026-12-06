@@ -60,6 +60,12 @@ class ScheduleReceiver : BroadcastReceiver() {
                 val dao = AppDb.get(ctx).dao()
                 val s = dao.schedule(id) ?: return@launch
                 if (!s.enabled) return@launch
+                // if Android switched the accessibility service off, turn it back on (needs the one-time ADB grant)
+                if (AutoAccessibilityService.instance == null && Privileges.hasSecureSettings(ctx)) {
+                    Privileges.enableAccessibility(ctx)
+                    var tries = 0
+                    while (AutoAccessibilityService.instance == null && tries++ < 10) delay(500)
+                }
                 withContext(Dispatchers.Main) { AutoAccessibilityService.instance?.runMacro(s.macroId) }
                 if (s.repeat == "NONE") dao.updateSchedule(s.copy(enabled = false))
                 else Scheduler.advance(s).also { dao.updateSchedule(it); Scheduler.schedule(ctx, it) }

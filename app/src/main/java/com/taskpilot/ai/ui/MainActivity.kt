@@ -58,14 +58,19 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent { TaskPilotTheme { App(tick) } }
     }
-    override fun onResume() { super.onResume(); tick++ }
+    override fun onResume() {
+        super.onResume()
+        if (AutoAccessibilityService.instance == null && com.taskpilot.ai.engine.Privileges.hasSecureSettings(this))
+            com.taskpilot.ai.engine.Privileges.enableAccessibility(this)
+        tick++
+    }
 }
 
 private val tabs = listOf("Macros" to Icons.Rounded.Bolt, "Schedule" to Icons.Rounded.Schedule,
     "Insights" to Icons.Rounded.Insights)
 
-/** Opens the floating window (player for a macro, or recorder/list) and sends the app to the background. */
-fun Context.openFloating(macroId: Long? = null, mode: String = "record") {
+/** Opens the floating window (player / recorder / list / image capture / coordinate picker) and sends the app to the background. */
+fun Context.openFloating(macroId: Long? = null, mode: String = "record", pick: Int = 0) {
     if (!Settings.canDrawOverlays(this)) {
         Toast.makeText(this, "Allow “Display over other apps” first", Toast.LENGTH_LONG).show()
         startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))); return
@@ -75,8 +80,11 @@ fun Context.openFloating(macroId: Long? = null, mode: String = "record") {
         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); return
     }
     val i = Intent(this, FloatingPanelService::class.java)
-    if (macroId != null) i.putExtra(FloatingPanelService.EXTRA_MACRO_ID, macroId)
-    else i.putExtra(FloatingPanelService.EXTRA_MODE, mode)
+    when {
+        pick > 0 -> i.putExtra(FloatingPanelService.EXTRA_PICK, pick)
+        macroId != null -> i.putExtra(FloatingPanelService.EXTRA_MACRO_ID, macroId)
+        else -> i.putExtra(FloatingPanelService.EXTRA_MODE, mode)
+    }
     startForegroundService(i)
     var c: Context = this
     while (c is ContextWrapper) { if (c is Activity) { c.moveTaskToBack(true); break }; c = c.baseContext }
@@ -85,6 +93,10 @@ fun Context.openFloating(macroId: Long? = null, mode: String = "record") {
 @Composable
 fun App(tick: Int, vm: MainVM = viewModel()) {
     var tab by remember { mutableIntStateOf(0) }
+    val appCtx = LocalContext.current
+    val prefs = remember { appCtx.getSharedPreferences("taskpilot", 0) }
+    var setup by remember { mutableStateOf(!prefs.getBoolean("setup_seen", false)) }
+    if (setup) SetupDialog(tick) { prefs.edit().putBoolean("setup_seen", true).apply(); setup = false }
     val notif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) { if (Build.VERSION.SDK_INT >= 33) notif.launch(Manifest.permission.POST_NOTIFICATIONS) }
     Scaffold(
@@ -103,7 +115,7 @@ fun App(tick: Int, vm: MainVM = viewModel()) {
     ) { pad ->
         Column(Modifier.padding(pad).statusBarsPadding()) {
             Header()
-            when (tab) { 0 -> Home(tick, vm); 1 -> Schedules(vm); else -> Insights(vm) }
+            when (tab) { 0 -> Home(tick, vm) { setup = true }; 1 -> Schedules(vm); else -> Insights(vm) }
         }
     }
 }
@@ -138,7 +150,7 @@ fun PermCard(title: String, sub: String, cta: String, onClick: () -> Unit) = Car
 
 // ───────────────────────── Macros ─────────────────────────
 @Composable
-fun Home(tick: Int, vm: MainVM) {
+fun Home(tick: Int, vm: MainVM, onSetup: () -> Unit) {
     val ctx = LocalContext.current
     val macros by vm.macros.collectAsState()
     val run by MacroEngine.state.collectAsState()
@@ -146,10 +158,11 @@ fun Home(tick: Int, vm: MainVM) {
     val overlay = remember(tick) { Settings.canDrawOverlays(ctx) }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!a11y) item { PermCard("Enable accessibility", "Needed to perform taps & swipes", "Open") {
-            ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } }
-        if (!overlay) item { PermCard("Display over other apps", "Needed for the floating recorder", "Allow") {
-            ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))) } }
+        if (!a11y || !overlay) item {
+            PermCard("Finish setup", "${readyCount(ctx)} of 5 permissions ready. Accessibility and overlay are required.", "Setup") { onSetup() }
+        } else item {
+            TextButton(onSetup) { Icon(Icons.Rounded.Shield, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Setup & permissions (${readyCount(ctx)}/5)") }
+        }
         if (Build.VERSION.SDK_INT < 30) item { PermCard("Image search needs Android 11+", "Taps, swipes and text clicks still work", "OK") {} }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -179,6 +192,7 @@ fun MacroCard(m: MacroEntity, running: Boolean, step: Int, total: Int, vm: MainV
     val ctx = LocalContext.current
     var confirm by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     Card2 {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Surface2), contentAlignment = Alignment.Center) {
@@ -197,6 +211,8 @@ fun MacroCard(m: MacroEntity, running: Boolean, step: Int, total: Int, vm: MainV
         if (running) LinearProgressIndicator(progress = { if (total == 0) 0f else step / total.toFloat() },
             modifier = Modifier.fillMaxWidth().padding(top = 10.dp), color = Mint, trackColor = Surface2)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+            item { AssistChip(onClick = { renaming = true }, label = { Text("Rename") },
+                leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null, Modifier.size(16.dp)) }) }
             item { AssistChip(onClick = { editing = true }, label = { Text("Edit steps") },
                 leadingIcon = { Icon(Icons.Rounded.Edit, null, Modifier.size(16.dp)) }) }
             item { AssistChip(onClick = { vm.duplicate(m) }, label = { Text("Duplicate") },
@@ -205,7 +221,14 @@ fun MacroCard(m: MacroEntity, running: Boolean, step: Int, total: Int, vm: MainV
                 leadingIcon = { Icon(Icons.Rounded.Psychology, null, Modifier.size(16.dp)) }) }
         }
     }
-    if (editing) StepEditorDialog(m, { editing = false }) { vm.saveActions(m, it); editing = false }
+    if (editing) StepEditorDialog(m, { editing = false }) { n, acts -> vm.saveMacro(m, n, acts); editing = false }
+    if (renaming) {
+        var nm by remember { mutableStateOf(m.name) }
+        AlertDialog(onDismissRequest = { renaming = false }, containerColor = Surface1, title = { Text("Rename macro") },
+            text = { OutlinedTextField(nm, { nm = it }, singleLine = true, label = { Text("Name") }) },
+            confirmButton = { TextButton({ vm.rename(m, nm); renaming = false }) { Text("Save") } },
+            dismissButton = { TextButton({ renaming = false }) { Text("Cancel") } })
+    }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, containerColor = Surface1,
         title = { Text("Delete “${m.name}”?") },
         text = { Text("This also removes its schedules, history and saved images. This can’t be undone.") },
