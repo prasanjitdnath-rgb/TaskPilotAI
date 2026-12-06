@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">TaskPilot AI</string>
+    <string name="a11y_desc">Lets TaskPilot AI perform taps, swipes and text clicks for the macros you record or schedule. It never reads or stores screen content.</string>
+</resources>

@@ -1,0 +1,2 @@
+-keepclassmembers class com.taskpilot.ai.data.** { *; }
+-keep class kotlinx.serialization.** { *; }

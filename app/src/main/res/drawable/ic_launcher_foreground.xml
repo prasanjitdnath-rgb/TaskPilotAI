@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- repeat ring -->
+    <path android:strokeColor="#FF7CF7C4" android:strokeWidth="5" android:strokeLineCap="round"
+        android:pathData="M54,32 A22,22 0 1,1 32,54" />
+    <path android:fillColor="#FF7CF7C4" android:pathData="M25,57 L39,57 L32,45 Z" />
+    <!-- pointer -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M47,43 L47,68 L53,62 L57.5,72 L62,70 L57.5,60.5 L66,60.5 Z" />
+</vector>
